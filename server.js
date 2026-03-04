@@ -10,10 +10,16 @@ const io = new Server(server);
 const PORT = process.env.PORT || 3000;
 const MAX_HISTORY = 100;
 const MAX_MESSAGE_LENGTH = 500;
+const ADMIN_KEY = process.env.ADMIN_KEY || 'changeme';
 
 const history = [];
 
 app.use(express.static(path.join(__dirname, 'public')));
+
+app.get('/admin/history', (req, res) => {
+  if (req.query.key !== ADMIN_KEY) return res.status(401).json({ error: 'unauthorized' });
+  res.json(history.map(m => ({ time: m.time, text: m.text })));
+});
 
 function clamp(v) {
   return typeof v === 'number' ? Math.max(0, Math.min(100, v)) : 50;
