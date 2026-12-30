@@ -7,7 +7,7 @@ const fs = require('fs');
 const ENV_FILE = path.join(__dirname, '.env');
 if (fs.existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 
-const { translate, keepStable, splitWords } = require('./translate');
+const { translate, splitWords } = require('./translate');
 
 const app = express();
 const server = http.createServer(app);
@@ -51,7 +51,7 @@ function liveTranslator(socket) {
       const current = words;
       done = current.join(' ');
       try {
-        const result = keepStable(await translate(current), latest);
+        const result = await translate(current, latest);
         // Skip it if the text was cleared or sent while we waited
         if (words.length) {
           latest = result;
@@ -102,8 +102,7 @@ io.on('connection', (socket) => {
 
     io.emit('message', msg);
 
-    translate(splitWords(trimmed)).then((result) => {
-      const translation = keepStable(result, msg.translation);
+    translate(splitWords(trimmed), msg.translation).then((translation) => {
       msg.translation = translation;
       io.emit('message_translation', { id: msg.id, translation });
     }).catch(logTranslateError);
