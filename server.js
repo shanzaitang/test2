@@ -7,7 +7,7 @@ const fs = require('fs');
 const ENV_FILE = path.join(__dirname, '.env');
 if (fs.existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 
-const { translate, keepStable, splitWords } = require('./translate');
+const { translate, paraphrase, keepStable, splitWords } = require('./translate');
 
 const app = express();
 const server = http.createServer(app);
@@ -36,49 +36,107 @@ function logTranslateError(err) {
   console.error(`Translation failed: ${err.message}`);
 }
 
-// Translates the finished words of one user's live text. Only one request runs at a
-// time per user; if more words arrive meanwhile, only the newest text goes next.
-function liveTranslator(socket) {
-  let words = [];
-  let running = false;
-  let latest = null; // last { words, segments }
+const ECHOES = [
+  { key: 'en1', lang: 'en' },
+  { key: 'zh', lang: 'zh-Hans' },
+  { key: 'en2', lang: 'en' },
+  { key: 'ja', lang: 'ja' },
+];
 
-  async function run() {
-    if (running) return;
-    running = true;
-    let done = '';
-    while (words.length && words.join(' ') !== done) {
-      const current = words;
-      done = current.join(' ');
-      try {
-        const result = keepStable(await translate(current), latest);
-        // Skip it if the text was cleared or sent while we waited
-        if (words.length) {
-          latest = result;
-          io.emit('translation', { id: socket.id, translation: result });
-        }
-      } catch (err) {
-        logTranslateError(err);
-      }
+// Random spots, in percent of the page, kept apart from the input and each other.
+function pickSpots(x, y) {
+  const taken = [{ x, y }];
+  while (taken.length <= ECHOES.length) {
+    let spot;
+    for (let tries = 0; tries < 200; tries++) {
+      spot = { x: 15 + Math.random() * 70, y: 10 + Math.random() * 80 };
+      if (taken.every((t) => Math.abs(t.x - spot.x) > 27 || Math.abs(t.y - spot.y) > 18)) break;
     }
-    running = false;
+    taken.push(spot);
+  }
+  return taken.slice(1);
+}
+
+function placeEchoes(versions, spots) {
+  return ECHOES.map(({ key, lang }, i) => ({ ...spots[i], lang, text: versions[key].trim() }));
+}
+
+// Follows one user's live text: translates its finished words and writes its echoes,
+// the parallel versions shown elsewhere on the page.
+function liveText(socket) {
+  const newLine = () => ({ words: [], translation: null, versions: null, spots: null });
+  let line = newLine(); // replaced when the text is cleared or sent
+  let pace = 120;       // how fast they type, in ms per character
+  let last = { length: 0, at: 0 };
+
+  // Runs one job at a time. If more words arrive meanwhile, only the newest go next.
+  function latestOnly(job) {
+    let running = false;
+    return async () => {
+      if (running) return;
+      running = true;
+      let done = null;
+      while (line.words.length && line.words !== done) {
+        done = line.words;
+        await job(line, done).catch(logTranslateError);
+      }
+      running = false;
+    };
+  }
+
+  const runTranslation = latestOnly(async (current, words) => {
+    const result = keepStable(await translate(words), current.translation);
+    if (current !== line) return;
+    current.translation = result;
+    io.emit('translation', { id: socket.id, translation: result });
+  });
+
+  const runEchoes = latestOnly(async (current, words) => {
+    const versions = await paraphrase(words, current.versions);
+    if (current !== line) return;
+    current.versions = versions;
+    io.emit('echoes', {
+      id: socket.id,
+      echoes: placeEchoes(versions, current.spots),
+      duration: words.join(' ').length * pace,
+    });
+  });
+
+  function measurePace(length, pasted) {
+    const now = Date.now();
+    const added = length - last.length;
+    const elapsed = now - last.at;
+    if (pasted) pace = 10;
+    else if (added > 0 && elapsed < 2000) {
+      const sample = Math.min(400, Math.max(30, elapsed / added));
+      pace = pace * 0.7 + sample * 0.3;
+    }
+    last = { length, at: now };
   }
 
   return {
-    update(text, pasted) {
+    update(text, { pasted = false, x = 50, y = 50 } = {}) {
+      measurePace(text.length, pasted);
       // A typed word is finished once whitespace follows it; pasted text is all finished
       const finished = splitWords(pasted ? text : text.replace(/\S+$/, ''));
-      if (finished.join(' ') === words.join(' ')) return;
-      words = finished;
-      if (words.length) run();
-      else latest = null;
+      if (finished.join(' ') === line.words.join(' ')) return;
+      if (!finished.length) {
+        line = newLine();
+        io.emit('echoes', { id: socket.id, echoes: [], duration: 0 });
+        return;
+      }
+      line.words = finished;
+      line.spots ??= pickSpots(x, y);
+      runTranslation();
+      runEchoes();
     },
-    latest: () => latest,
+    current: () => line,
+    pace: () => pace,
   };
 }
 
 io.on('connection', (socket) => {
-  const live = liveTranslator(socket);
+  const live = liveText(socket);
 
   socket.emit('history', history);
 
@@ -87,6 +145,7 @@ io.on('connection', (socket) => {
     const trimmed = text.trim();
     if (!trimmed || trimmed.length > MAX_MESSAGE_LENGTH) return;
 
+    const { translation, versions, spots } = live.current();
     const msg = {
       id: nextMessageId++,
       text: trimmed,
@@ -94,7 +153,7 @@ io.on('connection', (socket) => {
       y: clamp(y),
       time: new Date().toISOString(),
       senderId: socket.id,
-      translation: live.latest(),
+      translation,
     };
 
     history.push(msg);
@@ -107,12 +166,22 @@ io.on('connection', (socket) => {
       msg.translation = translation;
       io.emit('message_translation', { id: msg.id, translation });
     }).catch(logTranslateError);
+
+    const pace = live.pace();
+    const places = spots || pickSpots(msg.x, msg.y);
+    paraphrase(splitWords(trimmed), versions).then((final) => {
+      io.emit('message_echoes', {
+        id: msg.id,
+        echoes: placeEchoes(final, places),
+        duration: trimmed.length * pace,
+      });
+    }).catch(logTranslateError);
   });
 
   socket.on('typing', ({ text, x, y, pasted } = {}) => {
     if (typeof text !== 'string') return;
     const typed = text.slice(0, MAX_MESSAGE_LENGTH);
-    live.update(typed, pasted === true);
+    live.update(typed, { pasted: pasted === true, x: clamp(x), y: clamp(y) });
     socket.broadcast.emit('typing', {
       id: socket.id,
       text: typed,

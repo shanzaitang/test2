@@ -120,6 +120,95 @@
     if (sent) renderText(sent.el, sent.text, translation, sent.reveals);
   });
 
+  // ── Echoes: parallel versions typing themselves out elsewhere ────
+  const echoSets = new Map();     // socketId -> set for text still being typed
+  const sentEchoSets = new Map(); // message id -> set for a sent message
+
+  // A set is { items: [{ el, shown, target, step, timer }], driftAt }
+
+  // Points a set's echoes at new text. duration is how long the original took to type.
+  function updateEchoes(set, echoes, duration) {
+    echoes.forEach(({ x, y, lang, text }, i) => {
+      const item = set.items[i] ??= makeEcho(set, x, y, lang);
+      item.target = [...text];
+      item.step = Math.min(600, Math.max(10, duration / item.target.length));
+      if (!item.timer) typeEcho(item);
+    });
+  }
+
+  function makeEcho(set, x, y, lang) {
+    const el = document.createElement('div');
+    el.className = 'bubble echo';
+    el.lang = lang;
+    el.style.left = x + '%';
+    el.style.top  = y + '%';
+    el.addEventListener('animationend', () => el.remove());
+    if (set.driftAt) driftEcho(el, set.driftAt);
+    stage.appendChild(el);
+    return { el, shown: [], target: [], step: 0, timer: null };
+  }
+
+  // Types one character, or deletes one that no longer fits, until the text matches
+  function typeEcho(item) {
+    const { el, shown, target } = item;
+    const fits = shown.length <= target.length && shown.every((c, i) => c === target[i]);
+    if (fits && shown.length === target.length) {
+      item.timer = null;
+      el.classList.remove('typing');
+      return;
+    }
+    if (fits) shown.push(target[shown.length]);
+    else shown.pop();
+    el.textContent = shown.join('');
+    el.classList.add('typing');
+    item.timer = setTimeout(typeEcho, fits ? item.step : item.step / 3, item);
+  }
+
+  function driftEcho(el, driftAt) {
+    el.style.animationDelay = `${driftAt - Date.now()}ms`;
+    el.classList.add('drifting');
+  }
+
+  function driftEchoes(set) {
+    if (set.driftAt) return;
+    set.driftAt = Date.now();
+    set.items.forEach((item) => driftEcho(item.el, set.driftAt));
+  }
+
+  function echoSetFor(id) {
+    if (!echoSets.has(id)) echoSets.set(id, { items: [], driftAt: null });
+    return echoSets.get(id);
+  }
+
+  function removeEchoes(id) {
+    const set = echoSets.get(id);
+    if (!set) return;
+    echoSets.delete(id);
+    set.items.forEach((item) => {
+      clearTimeout(item.timer);
+      item.el.remove();
+    });
+  }
+
+  // Once sent, the echoes belong to the message and drift away with it
+  function sendEchoes(msg) {
+    const set = echoSetFor(msg.senderId);
+    echoSets.delete(msg.senderId);
+    driftEchoes(set);
+    sentEchoSets.set(msg.id, set);
+    setTimeout(() => sentEchoSets.delete(msg.id), DRIFT_DURATION * 1000);
+  }
+
+  socket.on('echoes', ({ id, echoes, duration }) => {
+    if (echoes.length) updateEchoes(echoSetFor(id), echoes, duration);
+    else removeEchoes(id);
+  });
+
+  socket.on('message_echoes', ({ id, echoes, duration }) => {
+    const set = sentEchoSets.get(id);
+    if (set) updateEchoes(set, echoes, duration);
+  });
+
   // ── Connection ──────────────────────────────────────────────────
   function setStatus(online) {
     status.className = 'dot ' + (online ? 'online' : 'offline');
@@ -156,6 +245,7 @@
 
   // ── Start drift for another user's preview bubble ────────────────
   socket.on('start_drift', (id) => {
+    driftEchoes(echoSetFor(id));
     const entry = typingBubbles.get(id);
     if (!entry) return;
     driftStartTimes.set(id, Date.now());
@@ -169,6 +259,7 @@
   // ── Incoming permanent message ───────────────────────────────────
   socket.on('message', (msg) => {
     hideHint();
+    sendEchoes(msg);
 
     if (msg.senderId === socket.id) {
       // Use the position/duration snapshotted at send time
@@ -243,6 +334,7 @@
           activeInput.driftStartTime = Date.now();
           wrap.classList.add('drifting');
           socket.emit('start_drift');
+          driftEchoes(echoSetFor(socket.id));
           wrap.addEventListener('animationend', () => {
             // Drifted off without 2nd Enter — clean up
             if (activeInput && activeInput.wrap === wrap) {
