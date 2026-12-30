@@ -7,11 +7,11 @@
 
   const DRIFT_DURATION = 18; // seconds
 
-  const FLICKER_MS = 500;
+  const REVEAL_GAP_MS = 250; // pause between one word turning Chinese and the next
 
-  // message id -> { el, text } for sent bubbles still on screen
+  // message id -> { el, text, reveals } for sent bubbles still on screen
   const sentBubbles = new Map();
-  // socketId -> { el } for live typing bubbles from other users
+  // socketId -> { el, text, translation, reveals } for live typing bubbles from other users
   const typingBubbles = new Map();
   // socketId -> timestamp (ms) when drift started, for computing remaining duration
   const driftStartTimes = new Map();
@@ -22,16 +22,25 @@
   let pendingOwnBubble = null;
 
   // ── English/Chinese flicker ──────────────────────────────────────
-  // One shared clock, so every word on every screen flips together
-  (function tick() {
-    const now = Date.now();
-    document.body.classList.toggle('zh', Math.floor(now / FLICKER_MS) % 2 === 1);
-    setTimeout(tick, FLICKER_MS - (now % FLICKER_MS));
-  })();
+  // Remembers when each translated word starts to flicker, so words turn Chinese one
+  // after another and keep their rhythm when the text is drawn again.
+  function makeReveals() {
+    const byStart = new Map(); // index of the first word -> { en, zh, at }
+    let lastAt = 0;
+    return (start, en, zh) => {
+      let reveal = byStart.get(start);
+      if (!reveal || reveal.en !== en || reveal.zh !== zh) {
+        lastAt = Math.max(Date.now(), lastAt + REVEAL_GAP_MS);
+        reveal = { en, zh, at: lastAt };
+        byStart.set(start, reveal);
+      }
+      return reveal.at;
+    };
+  }
 
   // Fills el with text, wrapping each translated run of words in a flickering span.
   // A segment is used only while its words still match, so edits drop stale ones.
-  function renderText(el, text, translation) {
+  function renderText(el, text, translation, reveals) {
     el.textContent = '';
     const words = [...text.matchAll(/\S+/g)];
     let pos = 0;
@@ -47,6 +56,8 @@
       el.appendChild(document.createTextNode(text.slice(pos, from)));
       const seg = document.createElement('span');
       seg.className = 'seg';
+      // Negative once the word has started, which resumes its flicker mid-cycle
+      seg.style.setProperty('--delay', `${reveals(start, en, zh) - Date.now()}ms`);
       seg.appendChild(makeSpan('en', en));
       seg.appendChild(makeSpan('cn', zh));
       el.appendChild(seg);
@@ -65,8 +76,8 @@
   // The input's text is drawn by an overlay on top of the textarea. English keeps its
   // width there so the caret stays lined up, and wider Chinese is shrunk to fit.
   function renderInput() {
-    const { ta, mirror, translation } = activeInput;
-    renderText(mirror, ta.value, translation);
+    const { ta, mirror, translation, reveals } = activeInput;
+    renderText(mirror, ta.value, translation, reveals);
     mirror.querySelectorAll('.seg').forEach((seg) => {
       const cn = seg.querySelector('.cn');
       const room = seg.querySelector('.en').getClientRects()[0].width + 6;
@@ -87,12 +98,12 @@
     const entry = typingBubbles.get(id);
     if (!entry) return;
     entry.translation = translation;
-    renderText(entry.el.querySelector('.btext'), entry.text, translation);
+    renderText(entry.el.querySelector('.btext'), entry.text, translation, entry.reveals);
   });
 
   socket.on('message_translation', ({ id, translation }) => {
     const sent = sentBubbles.get(id);
-    if (sent) renderText(sent.el, sent.text, translation);
+    if (sent) renderText(sent.el, sent.text, translation, sent.reveals);
   });
 
   // ── Connection ──────────────────────────────────────────────────
@@ -120,11 +131,11 @@
     if (!entry) {
       const el = makePreviewBubble(x, y);
       stage.appendChild(el);
-      entry = { el };
+      entry = { el, reveals: makeReveals() };
       typingBubbles.set(id, entry);
     }
     entry.text = text;
-    renderText(entry.el.querySelector('.btext'), text, entry.translation);
+    renderText(entry.el.querySelector('.btext'), text, entry.translation, entry.reveals);
   });
 
   socket.on('stop_typing', (id) => removeTypingBubble(id));
@@ -148,9 +159,9 @@
     if (msg.senderId === socket.id) {
       // Use the position/duration snapshotted at send time
       if (pendingOwnBubble) {
-        const { x, y, duration } = pendingOwnBubble;
+        const { x, y, duration, reveals } = pendingOwnBubble;
         pendingOwnBubble = null;
-        renderBubble(msg, x, y, duration);
+        renderBubble(msg, x, y, duration, reveals);
       } else {
         renderBubble(msg, msg.x, msg.y);
       }
@@ -165,7 +176,7 @@
       const { x, y } = currentCenter(entry.el);
       removeTypingBubble(msg.senderId);
       driftStartTimes.delete(msg.senderId);
-      renderBubble(msg, x, y, remaining);
+      renderBubble(msg, x, y, remaining, entry.reveals);
     } else {
       removeTypingBubble(msg.senderId);
       renderBubble(msg, msg.x, msg.y);
@@ -197,7 +208,7 @@
     wrap.appendChild(mirror);
     document.body.appendChild(wrap);
 
-    activeInput = { wrap, ta, mirror, translation: null, x, y, drifting: false, driftStartTime: null };
+    activeInput = { wrap, ta, mirror, translation: null, reveals: makeReveals(), x, y, drifting: false, driftStartTime: null };
     ta.focus();
 
     ta.addEventListener('input', () => {
@@ -236,7 +247,7 @@
 
   function sendMessage() {
     if (!activeInput) return;
-    const { wrap, x, y, drifting, driftStartTime } = activeInput;
+    const { wrap, reveals, x, y, drifting, driftStartTime } = activeInput;
     const text = wrap.querySelector('textarea').value.trim();
     if (!text) { cancelInput(); return; }
 
@@ -247,7 +258,7 @@
       duration = Math.max(0.5, DRIFT_DURATION - elapsed);
       ({ x: bx, y: by } = currentCenter(wrap));
     }
-    pendingOwnBubble = { x: bx, y: by, duration };
+    pendingOwnBubble = { x: bx, y: by, duration, reveals };
 
     socket.emit('message', { text, x, y });
     socket.emit('typing',  { text: '', x, y });
@@ -275,15 +286,15 @@
     return el;
   }
 
-  function renderBubble(msg, x, y, duration = DRIFT_DURATION) {
+  function renderBubble(msg, x, y, duration = DRIFT_DURATION, reveals = makeReveals()) {
     const el = document.createElement('div');
     el.className = 'bubble';
     el.style.left = x + '%';
     el.style.top  = y + '%';
     el.style.animation = `pop 0.15s ease, drift-right ${duration}s linear forwards`;
 
-    renderText(el, msg.text, msg.translation);
-    sentBubbles.set(msg.id, { el, text: msg.text });
+    renderText(el, msg.text, msg.translation, reveals);
+    sentBubbles.set(msg.id, { el, text: msg.text, reveals });
     el.addEventListener('animationend', (e) => {
       if (e.animationName !== 'drift-right') return;
       el.remove();

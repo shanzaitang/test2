@@ -142,10 +142,20 @@ html, body {
   pointer-events: none;
 }
 
-/* Translated words: English and Chinese share one spot, body.zh picks which shows */
-.seg .cn { visibility: hidden; }
-body.zh .seg .en { visibility: hidden; }
-body.zh .seg .cn { visibility: visible; }
+/* Translated words: English and Chinese share one spot and swap every 0.5s.
+   Each word waits for its --delay, so they start one after another. */
+.seg .en { animation: hide-first-half 1s step-end var(--delay) infinite; }
+.seg .cn { visibility: hidden; animation: show-first-half 1s step-end var(--delay) infinite; }
+
+@keyframes hide-first-half {
+  0%   { visibility: hidden; }
+  50%  { visibility: visible; }
+}
+
+@keyframes show-first-half {
+  0%   { visibility: visible; }
+  50%  { visibility: hidden; }
+}
 
 .bubble .seg {
   display: inline-grid;
