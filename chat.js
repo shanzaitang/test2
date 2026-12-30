@@ -225,9 +225,9 @@
     activeInput = { wrap, ta, mirror, translation: null, reveals: makeReveals(), x, y, drifting: false, driftStartTime: null };
     ta.focus();
 
-    ta.addEventListener('input', () => {
+    ta.addEventListener('input', (e) => {
       renderInput();
-      socket.emit('typing', { text: ta.value, x, y });
+      socket.emit('typing', { text: ta.value, x, y, pasted: e.inputType === 'insertFromPaste' });
     });
 
     ta.addEventListener('scroll', () => {

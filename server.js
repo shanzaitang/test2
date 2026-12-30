@@ -65,9 +65,9 @@ function liveTranslator(socket) {
   }
 
   return {
-    update(text) {
-      // A word is finished once whitespace follows it
-      const finished = splitWords(text.replace(/\S+$/, ''));
+    update(text, pasted) {
+      // A typed word is finished once whitespace follows it; pasted text is all finished
+      const finished = splitWords(pasted ? text : text.replace(/\S+$/, ''));
       if (finished.join(' ') === words.join(' ')) return;
       words = finished;
       if (words.length) run();
@@ -109,10 +109,10 @@ io.on('connection', (socket) => {
     }).catch(logTranslateError);
   });
 
-  socket.on('typing', ({ text, x, y } = {}) => {
+  socket.on('typing', ({ text, x, y, pasted } = {}) => {
     if (typeof text !== 'string') return;
     const typed = text.slice(0, MAX_MESSAGE_LENGTH);
-    live.update(typed);
+    live.update(typed, pasted === true);
     socket.broadcast.emit('typing', {
       id: socket.id,
       text: typed,
