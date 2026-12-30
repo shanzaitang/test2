@@ -1,6 +1,6 @@
 const Anthropic = require('@anthropic-ai/sdk');
 
-const MODEL = process.env.TRANSLATE_MODEL || 'claude-opus-5-6';
+const MODEL = process.env.TRANSLATE_MODEL || 'claude-haiku-5-5';
 const CACHE_LIMIT = 500;
 const PART_SIZE = 12; // words per request; long text is split so it translates quickly
 
@@ -129,11 +129,9 @@ function splitParts(words) {
 // Sends one request and returns the JSON it answers with.
 async function ask(system, schema, input) {
   client ??= new Anthropic({ timeout: 15_000, maxRetries: 1 });
-  const response = await client.beta.messages.create({
+  const response = await client.messages.create({
     model: MODEL,
     max_tokens: 8000,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
     system,
     output_config: { effort: 'low', format: { type: 'json_schema', schema } },
     messages: [{ role: 'user', content: JSON.stringify(input) }],
