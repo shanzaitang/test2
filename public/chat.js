@@ -7,7 +7,8 @@
 
   const DRIFT_DURATION = 18; // seconds
 
-  const REVEAL_GAP_MS = 100; // pause between one word turning Chinese and the next
+  const SWAP_MS = 500;       // how long each version of a word shows
+  const REVEAL_GAP_MS = 100; // pause between one word starting to flicker and the next
 
   // message id -> { el, text, reveals } for sent bubbles still on screen
   const sentBubbles = new Map();
@@ -21,72 +22,85 @@
   // Captured position/duration for the own bubble, filled in sendMessage, consumed in 'message' handler
   let pendingOwnBubble = null;
 
-  // ── English/Chinese flicker ──────────────────────────────────────
-  // Remembers when each translated word starts to flicker, so words turn Chinese one
-  // after another and keep their rhythm when the text is drawn again.
+  // ── Flicker between phrasings and languages ─────────────────────
+  // Remembers when each word starts to flicker, so words start one after another and
+  // keep their rhythm when the text is drawn again.
   function makeReveals() {
-    const byStart = new Map(); // index of the first word -> { en, zh, at }
+    const byStart = new Map(); // index of the first word -> { key, at }
     let lastAt = 0;
-    return (start, en, zh) => {
+    return (start, key) => {
       let reveal = byStart.get(start);
-      if (!reveal || reveal.en !== en || reveal.zh !== zh) {
+      if (!reveal || reveal.key !== key) {
         lastAt = Math.max(Date.now(), lastAt + REVEAL_GAP_MS);
-        reveal = { en, zh, at: lastAt };
+        reveal = { key, at: lastAt };
         byStart.set(start, reveal);
       }
       return reveal.at;
     };
   }
 
-  // Fills el with text, wrapping each translated run of words in a flickering span.
+  // Fills el with text, replacing each translated run of words with a flickering span.
   // A segment is used only while its words still match, so edits drop stale ones.
   function renderText(el, text, translation, reveals) {
     el.textContent = '';
     const words = [...text.matchAll(/\S+/g)];
     let pos = 0;
-    for (const { start, end, zh } of translation ? translation.segments : []) {
+    for (const { start, end, forms } of translation ? translation.segments : []) {
       if (end >= words.length) break;
       let same = true;
       for (let i = start; i <= end; i++) same = same && words[i][0] === translation.words[i];
+      if (!same) continue;
+
       const from = words[start].index;
       const to = words[end].index + words[end][0].length;
-      const en = text.slice(from, to);
-      if (!same || zh === en) continue;
-
+      const original = text.slice(from, to);
+      const startAt = reveals(start, [original, ...forms.map((f) => f.text)].join('|'));
       el.appendChild(document.createTextNode(text.slice(pos, from)));
-      const seg = document.createElement('span');
-      seg.className = 'seg';
-      // Negative once the word has started, which resumes its flicker mid-cycle
-      seg.style.setProperty('--delay', `${reveals(start, en, zh) - Date.now()}ms`);
-      seg.appendChild(makeSpan('en', en));
-      seg.appendChild(makeSpan('cn', zh));
-      el.appendChild(seg);
+      el.appendChild(makeSegment(original, forms, startAt - Date.now()));
       pos = to;
     }
     el.appendChild(document.createTextNode(text.slice(pos)));
   }
 
-  function makeSpan(className, text) {
-    const span = document.createElement('span');
-    span.className = className;
-    span.textContent = text;
-    return span;
+  // Stacks every version in one spot and shows each for SWAP_MS in turn, ending with
+  // the original. startsIn is negative once the word has started, which resumes its
+  // flicker mid-cycle.
+  function makeSegment(original, forms, startsIn) {
+    const seg = document.createElement('span');
+    seg.className = 'seg';
+    const count = forms.length + 1;
+    const add = (className, lang, text, delay) => {
+      const span = document.createElement('span');
+      span.className = className;
+      span.lang = lang;
+      span.textContent = text;
+      span.style.animation = `show-1-of-${count} ${count * SWAP_MS}ms step-end ${delay}ms infinite`;
+      seg.appendChild(span);
+    };
+    // The original's turn ends just as the first version's begins
+    add('original', 'en', original, startsIn - SWAP_MS);
+    forms.forEach((f, i) => add('form', f.lang, f.text, startsIn + i * SWAP_MS));
+    return seg;
   }
 
-  // The input's text is drawn by an overlay on top of the textarea. English keeps its
-  // width there so the caret stays lined up, and wider Chinese is shrunk to fit.
+  // The input's text is drawn by an overlay on top of the textarea. Versions can be
+  // wider than the original, so the overlay spreads out and draws its own caret at the
+  // end. While the caret is elsewhere, it shows plain text that lines up with the textarea.
   function renderInput() {
-    const { ta, mirror, translation, reveals } = activeInput;
-    renderText(mirror, ta.value, translation, reveals);
-    mirror.querySelectorAll('.seg').forEach((seg) => {
-      const cn = seg.querySelector('.cn');
-      const room = seg.querySelector('.en').getClientRects()[0].width + 6;
-      if (cn.offsetWidth > room) {
-        cn.style.transform = `scale(${Math.max(0.6, room / cn.offsetWidth)})`;
-      }
-    });
-    mirror.scrollTop = ta.scrollTop;
+    const { wrap, ta, mirror, translation, reveals } = activeInput;
+    const atEnd = ta.selectionStart === ta.value.length;
+    wrap.classList.toggle('at-end', atEnd && ta.value !== '');
+    renderText(mirror, ta.value, atEnd ? translation : null, reveals);
+    autoResize(ta, mirror);
+    mirror.scrollTop = atEnd ? mirror.scrollHeight : ta.scrollTop;
   }
+
+  document.addEventListener('selectionchange', () => {
+    if (!activeInput) return;
+    const { wrap, ta } = activeInput;
+    const atEnd = ta.selectionStart === ta.value.length && ta.value !== '';
+    if (atEnd !== wrap.classList.contains('at-end')) renderInput();
+  });
 
   socket.on('translation', ({ id, translation }) => {
     if (id === socket.id) {
@@ -212,12 +226,13 @@
     ta.focus();
 
     ta.addEventListener('input', () => {
-      autoResize(ta);
       renderInput();
       socket.emit('typing', { text: ta.value, x, y });
     });
 
-    ta.addEventListener('scroll', () => { mirror.scrollTop = ta.scrollTop; });
+    ta.addEventListener('scroll', () => {
+      if (!wrap.classList.contains('at-end')) mirror.scrollTop = ta.scrollTop;
+    });
 
     ta.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
@@ -317,9 +332,10 @@
     };
   }
 
-  function autoResize(ta) {
+  function autoResize(ta, mirror) {
     ta.style.height = 'auto';
-    ta.style.height = ta.scrollHeight + 2 + 'px'; // + borders
+    const needed = Math.max(ta.scrollHeight, mirror.scrollHeight - 2);
+    ta.style.height = needed + 2 + 'px'; // + borders
   }
 
   function hideHint() {

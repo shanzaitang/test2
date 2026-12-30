@@ -142,35 +142,27 @@ html, body {
   pointer-events: none;
 }
 
-/* Translated words: English and Chinese share one spot and swap every 0.5s.
-   Each word waits for its --delay, so they start one after another. */
-.seg .en { animation: hide-first-half 1s step-end var(--delay) infinite; }
-.seg .cn { visibility: hidden; animation: show-first-half 1s step-end var(--delay) infinite; }
-
-@keyframes hide-first-half {
-  0%   { visibility: hidden; }
-  50%  { visibility: visible; }
+/* The overlay draws its own caret at the end of the text */
+.input-wrap.at-end textarea { caret-color: transparent; }
+.input-wrap.at-end .mirror::after {
+  content: '';
+  border-left: 1px solid var(--text);
+  animation: blink 1s step-end infinite;
 }
 
-@keyframes show-first-half {
-  0%   { visibility: visible; }
-  50%  { visibility: hidden; }
-}
-
-.bubble .seg {
+/* Translated words: every version shares one spot, and chat.js times their turns */
+.seg {
   display: inline-grid;
   justify-items: center;
+  max-width: 100%;
 }
-.bubble .seg > span { grid-area: 1 / 1; }
+.seg > span { grid-area: 1 / 1; }
+.seg .form { visibility: hidden; }
 
-.mirror .seg { position: relative; }
-.mirror .seg .cn {
-  position: absolute;
-  left: 0;
-  top: 0;
-  white-space: nowrap;
-  transform-origin: left center;
-}
+@keyframes show-1-of-2 { 0% { visibility: visible; } 50%    { visibility: hidden; } }
+@keyframes show-1-of-3 { 0% { visibility: visible; } 33.33% { visibility: hidden; } }
+@keyframes show-1-of-4 { 0% { visibility: visible; } 25%    { visibility: hidden; } }
+@keyframes show-1-of-5 { 0% { visibility: visible; } 20%    { visibility: hidden; } }
 
 .input-wrap.drifting {
   animation: drift-right 18s linear forwards;
