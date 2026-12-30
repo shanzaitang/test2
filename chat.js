@@ -2,6 +2,7 @@
   const stage  = document.getElementById('stage');
   const hint   = document.getElementById('hint');
   const status = document.getElementById('status');
+  const languages = document.getElementById('languages');
 
   const socket = io();
 
@@ -10,7 +11,7 @@
   const SWAP_MS = 500;       // how long each version of a word shows
   const REVEAL_GAP_MS = 100; // pause between one word starting to flicker and the next
 
-  // message id -> { el, text, reveals, fit } for sent bubbles still on screen
+  // message id -> { el, text, translation, reveals, fit } for sent bubbles still on screen
   const sentBubbles = new Map();
   // socketId -> { el, text, translation, reveals } for live typing bubbles from other users
   const typingBubbles = new Map();
@@ -23,6 +24,22 @@
   let pendingOwnBubble = null;
 
   // ── Flicker between phrasings and languages ─────────────────────
+  // The toggle: on shows every version, off only the English rephrasings. Each person
+  // sets their own, and the browser remembers it.
+  let allLanguages = localStorage.getItem('allLanguages') !== 'false';
+  languages.setAttribute('aria-checked', allLanguages);
+
+  // Keeps the text input focused when the toggle is clicked
+  languages.addEventListener('mousedown', (e) => e.preventDefault());
+  languages.addEventListener('click', () => {
+    allLanguages = !allLanguages;
+    localStorage.setItem('allLanguages', allLanguages);
+    languages.setAttribute('aria-checked', allLanguages);
+    if (activeInput) renderInput();
+    typingBubbles.forEach(renderTyping);
+    sentBubbles.forEach(renderSent);
+  });
+
   // Remembers when each word starts to flicker, so words start one after another and
   // keep their rhythm when the text is drawn again.
   function makeReveals() {
@@ -45,8 +62,10 @@
     el.textContent = '';
     const words = [...text.matchAll(/\S+/g)];
     let pos = 0;
-    for (const { start, end, forms } of translation ? translation.segments : []) {
+    for (const { start, end, forms: allForms } of translation ? translation.segments : []) {
       if (end >= words.length) break;
+      const forms = allLanguages ? allForms : allForms.filter((f) => f.lang === 'en');
+      if (!forms.length) continue;
       let same = true;
       for (let i = start; i <= end; i++) same = same && words[i][0] === translation.words[i];
       if (!same) continue;
@@ -97,6 +116,16 @@
     mirror.scrollTop = atEnd ? mirror.scrollHeight : ta.scrollTop;
   }
 
+  function renderTyping({ el, text, x, y, translation, reveals }) {
+    renderText(el.querySelector('.btext'), text, translation, reveals);
+    keepOnScreen(el, x, y);
+  }
+
+  function renderSent({ el, text, translation, reveals, fit }) {
+    renderText(el, text, translation, reveals);
+    fit();
+  }
+
   document.addEventListener('selectionchange', () => {
     if (!activeInput) return;
     const { wrap, ta } = activeInput;
@@ -114,15 +143,14 @@
     const entry = typingBubbles.get(id);
     if (!entry) return;
     entry.translation = translation;
-    renderText(entry.el.querySelector('.btext'), entry.text, translation, entry.reveals);
-    keepOnScreen(entry.el, entry.x, entry.y);
+    renderTyping(entry);
   });
 
   socket.on('message_translation', ({ id, translation }) => {
     const sent = sentBubbles.get(id);
     if (!sent) return;
-    renderText(sent.el, sent.text, translation, sent.reveals);
-    sent.fit();
+    sent.translation = translation;
+    renderSent(sent);
   });
 
   // ── Connection ──────────────────────────────────────────────────
@@ -154,8 +182,7 @@
       typingBubbles.set(id, entry);
     }
     entry.text = text;
-    renderText(entry.el.querySelector('.btext'), text, entry.translation, entry.reveals);
-    keepOnScreen(entry.el, entry.x, entry.y);
+    renderTyping(entry);
   });
 
   socket.on('stop_typing', (id) => removeTypingBubble(id));
@@ -205,7 +232,7 @@
 
   // ── Click anywhere to place an input ────────────────────────────
   document.addEventListener('click', (e) => {
-    if (e.target.closest('.input-wrap')) return;
+    if (e.target.closest('.input-wrap, #languages')) return;
     cancelInput();
     const x = (e.clientX / window.innerWidth)  * 100;
     const y = (e.clientY / window.innerHeight) * 100;
@@ -315,17 +342,17 @@
     el.style.top  = y + '%';
     el.style.animation = `pop 0.15s ease, drift-right ${duration}s linear forwards`;
 
-    renderText(el, msg.text, msg.translation, reveals);
     // A bubble that carries on a drift already under way must start where that one is
     const fit = () => { if (duration === DRIFT_DURATION) keepOnScreen(el, x, y); };
-    sentBubbles.set(msg.id, { el, text: msg.text, reveals, fit });
+    const sent = { el, text: msg.text, translation: msg.translation, reveals, fit };
+    sentBubbles.set(msg.id, sent);
     el.addEventListener('animationend', (e) => {
       if (e.animationName !== 'drift-right') return;
       el.remove();
       sentBubbles.delete(msg.id);
     });
     stage.appendChild(el);
-    fit();
+    renderSent(sent);
   }
 
   function removeTypingBubble(id) {

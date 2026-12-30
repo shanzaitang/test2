@@ -44,6 +44,36 @@ html, body {
 .dot.online  { background: #4ade80; }
 .dot.offline { background: var(--muted); }
 
+/* Language toggle */
+#languages {
+  position: fixed;
+  left: 14px;
+  bottom: 14px;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font: 13px var(--font);
+  cursor: pointer;
+}
+
+/* The switch: a track with a knob drawn in it */
+#languages::before {
+  content: '';
+  width: 30px;
+  height: 16px;
+  border-radius: 8px;
+  background: radial-gradient(circle at 8px 50%, var(--text) 5px, transparent 5.5px) var(--border);
+}
+#languages[aria-checked="true"] { color: var(--text); }
+#languages[aria-checked="true"]::before {
+  background: radial-gradient(circle at 22px 50%, var(--text) 5px, transparent 5.5px) var(--accent);
+}
+
 /* Center hint */
 #hint {
   position: fixed;
