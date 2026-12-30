@@ -10,7 +10,7 @@
   const SWAP_MS = 500;       // how long each version of a word shows
   const REVEAL_GAP_MS = 100; // pause between one word starting to flicker and the next
 
-  // message id -> { el, text, reveals } for sent bubbles still on screen
+  // message id -> { el, text, reveals, fit } for sent bubbles still on screen
   const sentBubbles = new Map();
   // socketId -> { el, text, translation, reveals } for live typing bubbles from other users
   const typingBubbles = new Map();
@@ -87,11 +87,13 @@
   // wider than the original, so the overlay spreads out and draws its own caret at the
   // end. While the caret is elsewhere, it shows plain text that lines up with the textarea.
   function renderInput() {
-    const { wrap, ta, mirror, translation, reveals } = activeInput;
+    const { wrap, ta, mirror, translation, reveals, x, y } = activeInput;
     const atEnd = ta.selectionStart === ta.value.length;
     wrap.classList.toggle('at-end', atEnd && ta.value !== '');
     renderText(mirror, ta.value, atEnd ? translation : null, reveals);
-    autoResize(ta, mirror);
+    // Gives an empty last line its height, so the box fits around it
+    mirror.appendChild(document.createTextNode('\u200b'));
+    keepOnScreen(wrap, x, y);
     mirror.scrollTop = atEnd ? mirror.scrollHeight : ta.scrollTop;
   }
 
@@ -113,11 +115,14 @@
     if (!entry) return;
     entry.translation = translation;
     renderText(entry.el.querySelector('.btext'), entry.text, translation, entry.reveals);
+    keepOnScreen(entry.el, entry.x, entry.y);
   });
 
   socket.on('message_translation', ({ id, translation }) => {
     const sent = sentBubbles.get(id);
-    if (sent) renderText(sent.el, sent.text, translation, sent.reveals);
+    if (!sent) return;
+    renderText(sent.el, sent.text, translation, sent.reveals);
+    sent.fit();
   });
 
   // ── Connection ──────────────────────────────────────────────────
@@ -145,11 +150,12 @@
     if (!entry) {
       const el = makePreviewBubble(x, y);
       stage.appendChild(el);
-      entry = { el, reveals: makeReveals() };
+      entry = { el, x, y, reveals: makeReveals() };
       typingBubbles.set(id, entry);
     }
     entry.text = text;
     renderText(entry.el.querySelector('.btext'), text, entry.translation, entry.reveals);
+    keepOnScreen(entry.el, entry.x, entry.y);
   });
 
   socket.on('stop_typing', (id) => removeTypingBubble(id));
@@ -223,6 +229,7 @@
     document.body.appendChild(wrap);
 
     activeInput = { wrap, ta, mirror, translation: null, reveals: makeReveals(), x, y, drifting: false, driftStartTime: null };
+    renderInput();
     ta.focus();
 
     ta.addEventListener('input', (e) => {
@@ -309,13 +316,16 @@
     el.style.animation = `pop 0.15s ease, drift-right ${duration}s linear forwards`;
 
     renderText(el, msg.text, msg.translation, reveals);
-    sentBubbles.set(msg.id, { el, text: msg.text, reveals });
+    // A bubble that carries on a drift already under way must start where that one is
+    const fit = () => { if (duration === DRIFT_DURATION) keepOnScreen(el, x, y); };
+    sentBubbles.set(msg.id, { el, text: msg.text, reveals, fit });
     el.addEventListener('animationend', (e) => {
       if (e.animationName !== 'drift-right') return;
       el.remove();
       sentBubbles.delete(msg.id);
     });
     stage.appendChild(el);
+    fit();
   }
 
   function removeTypingBubble(id) {
@@ -332,10 +342,15 @@
     };
   }
 
-  function autoResize(ta, mirror) {
-    ta.style.height = 'auto';
-    const needed = Math.max(ta.scrollHeight, mirror.scrollHeight - 2);
-    ta.style.height = needed + 2 + 'px'; // + borders
+  // Centers el on x, y (percent of the page), nudged so that no edge is cut off
+  function keepOnScreen(el, x, y) {
+    const place = (percent, size, room) => {
+      const half = size / 2 + 8;
+      const center = percent / 100 * room;
+      return Math.max(half, Math.min(center, room - half)) + 'px';
+    };
+    el.style.left = place(x, el.offsetWidth, window.innerWidth);
+    el.style.top  = place(y, el.offsetHeight, window.innerHeight);
   }
 
   function hideHint() {
