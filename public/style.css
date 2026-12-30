@@ -103,11 +103,13 @@ html, body {
 
 /* Parallel versions of someone's text, typing themselves out elsewhere */
 .bubble.echo {
+  display: grid;
   color: #9a9a9a;
   animation: none;
 }
+.bubble.echo > span { grid-area: 1 / 1; }
 
-.bubble.echo.typing::after {
+.bubble.echo.typing > span::after {
   content: '|';
   margin-left: 1px;
   color: var(--accent);

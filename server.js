@@ -37,9 +37,9 @@ function logTranslateError(err) {
 }
 
 const ECHOES = [
-  { key: 'en1', lang: 'en' },
+  { key: 'casual', lang: '' }, // same language as the text
   { key: 'zh', lang: 'zh-Hans' },
-  { key: 'en2', lang: 'en' },
+  { key: 'vivid', lang: '' },
   { key: 'ja', lang: 'ja' },
 ];
 
@@ -58,7 +58,10 @@ function pickSpots(x, y) {
 }
 
 function placeEchoes(versions, spots) {
-  return ECHOES.map(({ key, lang }, i) => ({ ...spots[i], lang, text: versions[key].trim() }));
+  return ECHOES.map(({ key, lang }, i) => {
+    const texts = [versions[key]].flat().map((t) => t.trim()).filter(Boolean);
+    return { ...spots[i], lang, texts };
+  });
 }
 
 // Follows one user's live text: translates its finished words and writes its echoes,

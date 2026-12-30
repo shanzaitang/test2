@@ -124,14 +124,23 @@
   const echoSets = new Map();     // socketId -> set for text still being typed
   const sentEchoSets = new Map(); // message id -> set for a sent message
 
-  // A set is { items: [{ el, shown, target, step, timer }], driftAt }
+  // A set is { items, driftAt }. Each item shows one text, or flickers between several.
 
   // Points a set's echoes at new text. duration is how long the original took to type.
   function updateEchoes(set, echoes, duration) {
-    echoes.forEach(({ x, y, lang, text }, i) => {
+    echoes.forEach(({ x, y, lang, texts }, i) => {
+      if (!texts.length) return;
       const item = set.items[i] ??= makeEcho(set, x, y, lang);
-      item.target = [...text];
-      item.step = Math.min(600, Math.max(10, duration / item.target.length));
+      item.targets = texts.map((t) => [...t]);
+      item.length = Math.max(...item.targets.map((t) => t.length));
+      item.step = Math.min(600, Math.max(10, duration / item.length));
+      item.spans = stackVersions(item, texts.length);
+      if (texts.length > 1) {
+        item.typed = Math.min(item.typed, item.length);
+        drawVersions(item);
+      } else {
+        item.spans[0].textContent = item.shown.join('');
+      }
       if (!item.timer) typeEcho(item);
     });
   }
@@ -142,26 +151,58 @@
     el.lang = lang;
     el.style.left = x + '%';
     el.style.top  = y + '%';
-    el.addEventListener('animationend', () => el.remove());
+    el.addEventListener('animationend', (e) => { if (e.target === el) el.remove(); });
     if (set.driftAt) driftEcho(el, set.driftAt);
     stage.appendChild(el);
-    return { el, shown: [], target: [], step: 0, timer: null };
+    return { el, createdAt: Date.now(), shown: [], typed: 0, timer: null };
   }
 
-  // Types one character, or deletes one that no longer fits, until the text matches
+  // Puts every version in the same spot and shows each for SWAP_MS in turn
+  function stackVersions({ el, createdAt }, count) {
+    const elapsed = Date.now() - createdAt;
+    const spans = Array.from({ length: count }, (_, i) => {
+      const span = document.createElement('span');
+      if (count > 1) {
+        const delay = (i - count) * SWAP_MS - elapsed;
+        span.style.animation = `show-1-of-${count} ${count * SWAP_MS}ms step-end ${delay}ms infinite`;
+      }
+      return span;
+    });
+    el.replaceChildren(...spans);
+    return spans;
+  }
+
+  // Versions of different lengths type together, so they all finish at the same time
+  function drawVersions({ spans, targets, typed, length }) {
+    spans.forEach((span, i) => {
+      const target = targets[i];
+      span.textContent = target.slice(0, Math.ceil((typed / length) * target.length)).join('');
+    });
+  }
+
   function typeEcho(item) {
-    const { el, shown, target } = item;
+    const wait = item.spans.length > 1 ? typeVersions(item) : typeSingle(item);
+    item.el.classList.toggle('typing', wait !== null);
+    item.timer = wait === null ? null : setTimeout(typeEcho, wait, item);
+  }
+
+  // Both return how long to wait before the next character, or null when finished
+  function typeVersions(item) {
+    if (item.typed >= item.length) return null;
+    item.typed++;
+    drawVersions(item);
+    return item.step;
+  }
+
+  // Types one character, or deletes one that no longer fits
+  function typeSingle({ spans, shown, targets, step }) {
+    const [target] = targets;
     const fits = shown.length <= target.length && shown.every((c, i) => c === target[i]);
-    if (fits && shown.length === target.length) {
-      item.timer = null;
-      el.classList.remove('typing');
-      return;
-    }
+    if (fits && shown.length === target.length) return null;
     if (fits) shown.push(target[shown.length]);
     else shown.pop();
-    el.textContent = shown.join('');
-    el.classList.add('typing');
-    item.timer = setTimeout(typeEcho, fits ? item.step : item.step / 3, item);
+    spans[0].textContent = shown.join('');
+    return fits ? step : step / 3;
   }
 
   function driftEcho(el, driftAt) {
