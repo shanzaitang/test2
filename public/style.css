@@ -114,7 +114,8 @@ html, body {
   background: var(--surface);
   border: 1px dashed var(--accent);
   border-radius: var(--radius);
-  color: var(--text);
+  color: transparent; /* .mirror draws the text */
+  caret-color: var(--text);
   font-family: var(--font);
   font-size: 15px;
   line-height: 1.5;
@@ -129,6 +130,37 @@ html, body {
 }
 
 .input-wrap textarea::placeholder { color: var(--muted); }
+
+/* Draws the textarea's text, so translated words can flicker inside it */
+.mirror {
+  position: absolute;
+  inset: 0;
+  padding: 10px 14px; /* textarea padding + border */
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Translated words: English and Chinese share one spot, body.zh picks which shows */
+.seg .cn { visibility: hidden; }
+body.zh .seg .en { visibility: hidden; }
+body.zh .seg .cn { visibility: visible; }
+
+.bubble .seg {
+  display: inline-grid;
+  justify-items: center;
+}
+.bubble .seg > span { grid-area: 1 / 1; }
+
+.mirror .seg { position: relative; }
+.mirror .seg .cn {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  transform-origin: left center;
+}
 
 .input-wrap.drifting {
   animation: drift-right 18s linear forwards;
