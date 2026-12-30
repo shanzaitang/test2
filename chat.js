@@ -7,7 +7,7 @@
 
   const DRIFT_DURATION = 18; // seconds
 
-  const REVEAL_GAP_MS = 250; // pause between one word turning Chinese and the next
+  const REVEAL_GAP_MS = 100; // pause between one word turning Chinese and the next
 
   // message id -> { el, text, reveals } for sent bubbles still on screen
   const sentBubbles = new Map();
